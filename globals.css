@@ -1,9 +1,80 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-html, body { background: #0a0e17; color: #e2e8f0; }
-* { border-color: #1e2740; }
+
+:root {
+  color-scheme: dark;
+  --terminal-bg: #080d17;
+  --terminal-panel: #101a2a;
+  --terminal-panel-raised: #142238;
+  --terminal-border: #24334a;
+  --terminal-text: #e6edf7;
+  --terminal-muted: #8ea0b8;
+  --terminal-green: #35d39a;
+  --terminal-red: #ff6b7d;
+  --terminal-blue: #62a4ff;
+  --terminal-amber: #f5bd55;
+}
+html, body { min-height: 100%; background: var(--terminal-bg); color: var(--terminal-text); }
+body {
+  background-image: radial-gradient(ellipse at 50% -25%, rgba(44, 91, 151, .18), transparent 55%), linear-gradient(180deg, #080d17 0%, #0a1120 100%);
+  background-attachment: fixed;
+}
+* { border-color: var(--terminal-border); }
+::selection { background: rgba(98, 164, 255, .28); color: white; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-track { background: #0a0e17; }
-::-webkit-scrollbar-thumb { background: #1e2740; border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: #2a3554; }
+::-webkit-scrollbar-track { background: #080d17; }
+::-webkit-scrollbar-thumb { background: #2a3a52; border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: #3a506f; }
+.app-header { background: rgba(9, 16, 29, .88); border-color: rgba(58, 79, 108, .55); backdrop-filter: blur(18px); }
+.brand-mark { color: #06131a; background: linear-gradient(135deg, #53e0ad, #45a9df); box-shadow: 0 0 24px rgba(53, 211, 154, .2); }
+.brand-pro { color: var(--terminal-green); }
+.nav-link { color: #91a2b9; transition: color .18s ease, background .18s ease; }
+.nav-link:hover { color: #f4f8ff; background: rgba(113, 146, 188, .12); }
+.paper-badge { color: #f4c56e; border: 1px solid rgba(245, 189, 85, .3); background: rgba(245, 189, 85, .09); }
+.app-main { min-height: calc(100vh - 130px); }
+.app-footer { color: #71839b; border-color: rgba(58, 79, 108, .45); }
+.dashboard-shell { color: var(--terminal-text); }
+.dashboard-toolbar { padding: 2px 0 8px; }
+.dashboard-toolbar h1 { letter-spacing: -.035em; }
+.dashboard-toolbar p { margin-top: 7px; color: var(--terminal-muted); }
+.dashboard-panel {
+  position: relative; overflow: hidden;
+  border-color: rgba(58, 79, 108, .62) !important;
+  background: linear-gradient(145deg, rgba(19, 32, 51, .97), rgba(13, 23, 39, .98)) !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .16), inset 0 1px 0 rgba(255,255,255,.025);
+}
+.dashboard-panel h3 { letter-spacing: .01em; color: #dce7f5; }
+.dashboard-stats > * {
+  border: 1px solid rgba(58, 79, 108, .62); border-radius: 14px;
+  background: linear-gradient(145deg, #142238, #101a2a);
+  box-shadow: 0 8px 24px rgba(0,0,0,.14), inset 0 1px 0 rgba(255,255,255,.025);
+}
+.dashboard-shell button, .dashboard-shell select, .dashboard-shell input { transition: background-color .16s ease, border-color .16s ease, transform .16s ease; }
+.dashboard-shell button:focus-visible, .dashboard-shell select:focus-visible, .app-nav a:focus-visible { outline: 2px solid var(--terminal-blue); outline-offset: 2px; }
+.dashboard-shell button:active { transform: translateY(1px); }
+.dashboard-shell select { border-color: #344761; background-color: #0c1524; color: #e6edf7; }
+.dashboard-shell table thead { color: #91a4bd; }
+.dashboard-shell table tbody tr { border-color: rgba(58, 79, 108, .42); }
+.dashboard-shell table tbody tr:hover { background: rgba(98, 164, 255, .045); }
+.dashboard-shell a { text-underline-offset: 3px; }
+.dashboard-shell .text-pos { color: var(--terminal-green); }
+.dashboard-shell .text-neg { color: var(--terminal-red); }
+.dashboard-shell .text-warn { color: var(--terminal-amber); }
+@media (max-width: 760px) {
+  .app-header-inner { align-items: flex-start; }
+  .header-right { width: 100%; justify-content: space-between; }
+  .app-nav { flex: 1; padding-bottom: 2px; }
+  .nav-link { padding: 8px 10px; font-size: 12px; }
+  .paper-badge { font-size: 9px; }
+  .app-main { padding-top: 18px; }
+  .dashboard-toolbar { align-items: flex-start; }
+  .dashboard-toolbar > div:last-child { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+}
+@media (max-width: 440px) {
+  .app-header-inner { padding-left: 12px; padding-right: 12px; }
+  .brand-lockup { gap: 8px; }
+  .brand-mark { width: 32px; height: 32px; }
+  .dashboard-stats { gap: 8px; }
+  .dashboard-panel { padding: 12px; }
+}

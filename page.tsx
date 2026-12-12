@@ -1,250 +1,471 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { CandlestickChart } from "@/components/charts/CandlestickChart";
-import { SYMBOLS } from "@/lib/market";
+import { StatCard } from "@/components/ui/StatCard";
+import { EquityCurve } from "@/components/charts/EquityCurve";
+import { DailyPnlChart } from "@/components/charts/DailyPnlChart";
+import { TradeTable } from "@/components/ui/TradeTable";
+import { fmtUsd, fmtPct, fmtTimeShort } from "@/lib/utils";
 
-export default function BacktestPage() {
+const BACKUP_KEY = "autotrader-pro-backup";
+const BACKUP_TS_KEY = "autotrader-pro-backup-ts";
+
+// Save backup to localStorage
+function saveBackupToLocal(state: any) {
+  try {
+    localStorage.setItem(BACKUP_KEY, JSON.stringify(state));
+    localStorage.setItem(BACKUP_TS_KEY, String(Date.now()));
+  } catch (e) {
+    console.warn("localStorage backup failed:", e);
+  }
+}
+
+// Load backup from localStorage
+function loadBackupFromLocal(): { state: any; ts: number } | null {
+  try {
+    const raw = localStorage.getItem(BACKUP_KEY);
+    if (!raw) return null;
+    const ts = parseInt(localStorage.getItem(BACKUP_TS_KEY) ?? "0");
+    return { state: JSON.parse(raw), ts };
+  } catch (e) {
+    return null;
+  }
+}
+
+// Check if server state is "fresh" (no trades) — meaning it likely got wiped
+function isServerStateFresh(stats: any, bot: any): boolean {
+  if (!stats) return true;
+  return (stats.totalTrades ?? 0) === 0 && (stats.equity ?? 10000) === (stats.startingEquity ?? 10000);
+}
+
+export default function DashboardPage() {
   const [symbol, setSymbol] = useState("BTC");
-  const [strategyId, setStrategyId] = useState("trader_method");
   const [tf, setTf] = useState("15m");
-  const [days, setDays] = useState(90);
-  const [running, setRunning] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [result, setResult] = useState<any>(null);
+  const [candles, setCandles] = useState<any[]>([]);
+  const [levels, setLevels] = useState<any[]>([]);
+  const [stats, setStats] = useState<any>(null);
+  const [bot, setBot] = useState<any>(null);
+  const [trades, setTrades] = useState<any[]>([]);
+  const [symbols, setSymbols] = useState<any[]>([]);
+  const [tickInfo, setTickInfo] = useState<any>(null);
+  const [dataSource, setDataSource] = useState<string>("");
+  const [restorePrompt, setRestorePrompt] = useState<{ trades: number; equity: number; ts: number } | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [backupNote, setBackupNote] = useState<string>("");
 
-  const runBacktest = async () => {
-    setRunning(true);
-    setProgress(0);
-    setResult(null);
-    const r = await fetch("/api/backtest", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ symbol, strategyId, tf, days }),
-    });
+  const loadMarket = useCallback(async () => {
+    const r = await fetch(`/api/market?symbol=${symbol}&tf=${tf}&count=200`);
     const d = await r.json();
-    setResult(d.result);
-    setProgress(100);
-    setRunning(false);
+    setCandles(d.candles);
+    setSymbols(d.symbols ?? []);
+    setDataSource(d.source ?? "");
+    const lr = await fetch(`/api/levels?symbol=${symbol}&tf=${tf}&count=300`);
+    const ld = await lr.json();
+    // Filter levels: only show origin levels + untested levels within 1.5% of current price,
+    // and limit to 1 strongest per TF per side to avoid clutter.
+    const price = d.candles.length ? d.candles[d.candles.length - 1].c : 0;
+    const all = (ld.levels ?? []) as any[];
+    const near = all.filter((l) => !l.hardClosed && Math.abs(l.price - price) / price < 0.015);
+    // Always include origin (polarity) levels even if further away - they're critical
+    const origins = all.filter((l) => l.type === "origin" && !l.hardClosed && Math.abs(l.price - price) / price < 0.05);
+    // Limit per-TF per-side to top 1 by hit count
+    const byKey = new Map<string, any>();
+    for (const l of [...near, ...origins]) {
+      const key = `${l.tf}-${l.side}`;
+      const existing = byKey.get(key);
+      if (!existing || (l.hits > existing.hits)) byKey.set(key, l);
+    }
+    setLevels([...byKey.values()].slice(0, 10));
+  }, [symbol, tf]);
+
+  const loadStats = useCallback(async () => {
+    const r = await fetch("/api/stats");
+    const d = await r.json();
+    setStats(d.stats);
+    // Auto-backup server state to localStorage
+    const br = await fetch("/api/state/backup");
+    if (br.ok) {
+      const backup = await br.json();
+      saveBackupToLocal(backup);
+    }
+  }, []);
+
+  const loadBot = useCallback(async () => {
+    const r = await fetch("/api/bot");
+    const d = await r.json();
+    setBot(d);
+  }, []);
+
+  const loadTrades = useCallback(async () => {
+    const r = await fetch("/api/trades");
+    const d = await r.json();
+    setTrades((d.trades ?? []).slice(0, 8));
+  }, []);
+
+  const tickBot = useCallback(async () => {
+    const r = await fetch("/api/bot/tick");
+    const d = await r.json();
+    setTickInfo(d);
+  }, []);
+
+  useEffect(() => {
+    loadMarket();
+    loadStats();
+    loadBot();
+    loadTrades();
+  }, [loadMarket, loadStats, loadBot, loadTrades]);
+
+  // Check for restore opportunity: if server state is fresh but localStorage has trades, prompt
+  useEffect(() => {
+    if (!stats || !bot) return;
+    if (isServerStateFresh(stats, bot)) {
+      const local = loadBackupFromLocal();
+      if (local && local.state?.trades?.length > 0) {
+        setRestorePrompt({
+          trades: local.state.trades.length,
+          equity: local.state.equity,
+          ts: local.ts,
+        });
+      }
+    } else {
+      // Server has data, clear any restore prompt
+      setRestorePrompt(null);
+    }
+  }, [stats, bot]);
+
+  // Clear backup note after a few seconds
+  useEffect(() => {
+    if (!backupNote) return;
+    const t = setTimeout(() => setBackupNote(""), 4000);
+    return () => clearTimeout(t);
+  }, [backupNote]);
+
+  const doRestore = async () => {
+    const local = loadBackupFromLocal();
+    if (!local) return;
+    setRestoring(true);
+    try {
+      const r = await fetch("/api/state/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(local.state),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        setBackupNote(`Restored ${d.restored.trades} trades, equity $${d.restored.equity.toFixed(2)}`);
+        setRestorePrompt(null);
+        // Reload everything
+        await loadStats();
+        await loadBot();
+        await loadTrades();
+      } else {
+        setBackupNote("Restore failed");
+      }
+    } catch (e) {
+      setBackupNote("Restore error: " + (e as Error).message);
+    }
+    setRestoring(false);
   };
 
-  const m = result?.metrics;
+  const downloadBackup = async () => {
+    const r = await fetch("/api/state/backup");
+    const data = await r.json();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `autotrader-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupNote("Backup downloaded");
+  };
+
+  const uploadBackup = async (file: File) => {
+    const text = await file.text();
+    try {
+      const data = JSON.parse(text);
+      setRestoring(true);
+      const r = await fetch("/api/state/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        setBackupNote(`Restored ${d.restored.trades} trades from file`);
+        setRestorePrompt(null);
+        await loadStats();
+        await loadBot();
+        await loadTrades();
+      } else {
+        setBackupNote("Restore failed");
+      }
+    } catch (e) {
+      setBackupNote("Invalid backup file");
+    }
+    setRestoring(false);
+  };
+
+  // polling: refresh every 60s to match live data refresh cadence
+  useEffect(() => {
+    const i = setInterval(() => {
+      loadMarket();
+      loadStats();
+      loadBot();
+      loadTrades();
+      tickBot();
+    }, 60000);
+    return () => clearInterval(i);
+  }, [loadMarket, loadStats, loadBot, loadTrades, tickBot]);
+
+  const toggleBot = async () => {
+    await fetch("/api/bot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: bot?.running ? "stop" : "start",
+        symbols: [symbol],
+        activeStrategies: ["trader_method", "ema_cross"],
+      }),
+    });
+    loadBot();
+  };
+
+  const livePrice = candles.length ? candles[candles.length - 1].c : 0;
+  const todayPnl = bot?.todayPnl ?? 0;
+  const equity = bot?.equity ?? stats?.equity ?? 10000;
+  const startingEquity = stats?.startingEquity ?? 10000;
+  const netPnl = (stats?.totalPnl ?? 0);
+  const sessionDuration = stats?.sessionDurationMs ? formatDuration(stats.sessionDurationMs) : "—";
+  const sessionStart = stats?.sessionStart ? new Date(stats.sessionStart).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "—";
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Backtest</h1>
-        <p className="text-sm text-text-muted">Walk historical data bar-by-bar, generate signals, simulate paper trades</p>
-      </div>
-
-      <div className="rounded-lg border border-border bg-bg-card p-4">
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-          <Field label="Symbol">
-            <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className="bg-bg border border-border rounded px-2 py-1 text-sm w-full">
-              {SYMBOLS.map((s) => <option key={s.symbol} value={s.symbol}>{s.symbol}</option>)}
-            </select>
-          </Field>
-          <Field label="Strategy">
-            <select value={strategyId} onChange={(e) => setStrategyId(e.target.value)} className="bg-bg border border-border rounded px-2 py-1 text-sm w-full">
-              <option value="trader_method">Trader Methodology</option>
-              <option value="ema_cross">EMA 9/21 Cross</option>
-              <option value="vwap_fade">VWAP Fade</option>
-            </select>
-          </Field>
-          <Field label="Time Frame">
-            <select value={tf} onChange={(e) => setTf(e.target.value)} className="bg-bg border border-border rounded px-2 py-1 text-sm w-full">
-              {["1m", "5m", "15m", "1h", "4h", "1d"].map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-          </Field>
-          <Field label="Days Back">
-            <select value={days} onChange={(e) => setDays(parseInt(e.target.value))} className="bg-bg border border-border rounded px-2 py-1 text-sm w-full">
-              {[30, 90, 180, 365].map((d) => <option key={d} value={d}>{d} days</option>)}
-            </select>
-          </Field>
-          <div className="flex items-end">
+    <div className="dashboard-shell space-y-6">
+      {/* Restore prompt — shows when server state is fresh but localStorage has backup */}
+      {restorePrompt && (
+        <div className="rounded-lg border border-warn/40 bg-warn/10 p-4 flex items-start justify-between gap-4">
+          <div className="flex-1">
+            <div className="text-sm font-semibold text-warn">Server state was reset — backup available</div>
+            <div className="text-xs text-text-muted mt-1">
+              Your browser has a backup with <b className="text-text">{restorePrompt.trades} trades</b> and equity{" "}
+              <b className="text-text">${restorePrompt.equity.toFixed(2)}</b> from{" "}
+              <b className="text-text">{new Date(restorePrompt.ts).toLocaleString()}</b>.
+              Restore it to keep your trade history continuous.
+            </div>
+          </div>
+          <div className="flex gap-2">
             <button
-              onClick={runBacktest}
-              disabled={running}
-              className="bg-accent hover:bg-accent/90 disabled:bg-text-dim text-white rounded px-4 py-1.5 text-sm w-full"
+              onClick={doRestore}
+              disabled={restoring}
+              className="bg-warn hover:bg-warn/90 disabled:opacity-50 text-bg rounded px-3 py-1.5 text-xs font-medium"
             >
-              {running ? "Running..." : "Run Backtest"}
+              {restoring ? "Restoring..." : "Restore now"}
+            </button>
+            <button
+              onClick={() => setRestorePrompt(null)}
+              className="bg-bg-soft hover:bg-bg text-text-muted rounded px-3 py-1.5 text-xs"
+            >
+              Dismiss
             </button>
           </div>
         </div>
-        {running && (
-          <div className="mt-3 h-1 bg-bg-soft rounded overflow-hidden">
-            <div className="h-full bg-accent transition-all" style={{ width: `${progress}%` }} />
+      )}
+
+      {/* Backup note toast */}
+      {backupNote && (
+        <div className="fixed top-16 right-4 z-50 rounded-md border border-border bg-bg-card px-3 py-2 text-xs shadow-lg">
+          {backupNote}
+        </div>
+      )}
+
+      <div className="dashboard-toolbar flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl md:text-3xl font-semibold tracking-tight">Market Dashboard</h1>
+          <p className="text-sm text-text-muted">Price action terminal <span className="text-text-dim">/</span> Live market data via Yahoo Finance + Binance</p>
+        </div>
+        <div className="flex items-center gap-3">
+          {/* Backup controls */}
+          <div className="flex items-center gap-1">
+            <button
+              onClick={downloadBackup}
+              className="bg-bg-card hover:bg-bg-soft border border-border text-text-muted rounded px-2 py-1.5 text-xs"
+              title="Download full state backup as JSON"
+            >Backup ↓</button>
+            <label className="bg-bg-card hover:bg-bg-soft border border-border text-text-muted rounded px-2 py-1.5 text-xs cursor-pointer" title="Restore from a backup JSON file">
+              Restore ↑
+              <input
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) uploadBackup(f);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          </div>
+          <div className="flex items-center gap-2 rounded-md border border-border bg-bg-card px-3 py-2">
+            <span className={`h-2 w-2 rounded-full ${bot?.running ? "bg-pos animate-pulse" : "bg-text-dim"}`} />
+            <span className="text-xs text-text-muted">{bot?.running ? "Bot running" : "Bot idle"}</span>
+          </div>
+          <button
+            onClick={toggleBot}
+            className={`rounded-md px-4 py-2 text-sm font-medium ${bot?.running ? "bg-neg hover:bg-neg/90" : "bg-pos hover:bg-pos/90"} text-white`}
+          >
+            {bot?.running ? "Stop Bot" : "Start Bot"}
+          </button>
+        </div>
+      </div>
+
+      {/* Stat cards */}
+      <div className="dashboard-stats grid grid-cols-2 gap-3 md:grid-cols-4">
+        <StatCard label="Starting Equity" value={fmtUsd(startingEquity)} sub={`Session: ${sessionDuration}`} />
+        <StatCard label="Current Equity" value={fmtUsd(equity)} sub={`${fmtPct(stats?.returnPct ?? 0)} return`} tone={equity >= startingEquity ? "pos" : "neg"} />
+        <StatCard label="Net P&L" value={fmtUsd(netPnl)} sub={`${stats?.totalTrades ?? 0} closed trades`} tone={netPnl >= 0 ? "pos" : "neg"} />
+        <StatCard label="Win Rate" value={`${(stats?.winRate ?? 0).toFixed(1)}%`} sub={`${stats?.wins ?? 0}W / ${stats?.losses ?? 0}L · PF ${(stats?.profitFactor ?? 0).toFixed(2)}`} />
+      </div>
+
+      {/* Daily P&L chart */}
+      <div className="dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="text-sm font-semibold">Daily P&amp;L — last 14 days</h3>
+          <div className="text-xs text-text-muted">
+            Session started: <span className="text-text">{sessionStart}</span>
+          </div>
+        </div>
+        <DailyPnlChart dailyPnl={stats?.dailyPnl ?? []} />
+        {(stats?.totalFeesPaid ?? 0) > 0 && (
+          <div className="mt-2 text-xs text-text-muted">
+            Total fees paid: <span className="text-neg">{fmtUsd(stats?.totalFeesPaid ?? 0)}</span> (0.1% commission per side, applied to each closed trade)
           </div>
         )}
       </div>
 
-      {result && m && (
-        <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-            <Stat label="Total Trades" value={`${m.totalTrades}`} />
-            <Stat label="Win Rate" value={`${m.winRate.toFixed(1)}%`} tone={m.winRate >= 50 ? "pos" : "neg"} />
-            <Stat label="Profit Factor" value={m.profitFactor.toFixed(2)} tone={m.profitFactor >= 1 ? "pos" : "neg"} />
-            <Stat label="Total Return" value={`${m.totalReturn.toFixed(1)}%`} tone={m.totalReturn >= 0 ? "pos" : "neg"} />
-            <Stat label="Max Drawdown" value={`${m.maxDrawdown.toFixed(1)}%`} tone="neg" />
-            <Stat label="Avg Win" value={`$${m.avgWin.toFixed(2)}`} tone="pos" />
-            <Stat label="Avg Loss" value={`$${m.avgLoss.toFixed(2)}`} tone="neg" />
-            <Stat label="Expectancy" value={`$${m.expectancy.toFixed(2)}`} tone={m.expectancy >= 0 ? "pos" : "neg"} />
-            <Stat label="Avg Bars Held" value={`${m.avgBarsHeld.toFixed(0)}`} />
-            <Stat label="Largest Win" value={`$${m.largestWin.toFixed(2)}`} tone="pos" />
-          </div>
-
-          {/* Equity curve */}
-          <div className="rounded-lg border border-border bg-bg-card p-4">
-            <h3 className="mb-3 text-sm font-semibold">Equity Curve</h3>
-            <EquityCurveFromResult points={result.equityCurve} />
-          </div>
-
-          {/* Mistakes heatmap */}
-          <div className="rounded-lg border border-border bg-bg-card p-4">
-            <h3 className="mb-3 text-sm font-semibold">Loss Causes Breakdown</h3>
-            {Object.keys(m.lossesByCause).length === 0 ? (
-              <div className="text-xs text-text-muted">No losses to analyze.</div>
-            ) : (
-              <div className="space-y-2">
-                {Object.entries(m.lossesByCause)
-                  .sort((a: any, b: any) => b[1] - a[1])
-                  .map(([cause, count]: any) => {
-                    const max = Math.max(...Object.values(m.lossesByCause) as number[]);
-                    const pct = (count / max) * 100;
-                    return (
-                      <div key={cause} className="flex items-center gap-3 text-xs">
-                        <div className="w-40 text-text-muted">{cause.replace(/_/g, " ")}</div>
-                        <div className="flex-1 h-3 bg-bg-soft rounded overflow-hidden">
-                          <div className="h-full bg-neg/70" style={{ width: `${pct}%` }} />
-                        </div>
-                        <div className="w-6 text-right font-mono">{count}</div>
-                      </div>
-                    );
-                  })}
+      {/* Chart + sidebar */}
+      <div className="dashboard-main-grid grid gap-4 lg:grid-cols-3">
+        <div className="lg:col-span-2 dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <select
+                value={symbol}
+                onChange={(e) => setSymbol(e.target.value)}
+                className="bg-bg border border-border rounded px-2 py-1 text-sm"
+              >
+                {symbols.map((s) => (
+                  <option key={s.symbol} value={s.symbol}>{s.symbol} — {s.name}</option>
+                ))}
+              </select>
+              <div className="flex gap-1">
+                {["1m", "5m", "15m", "1h", "4h", "1d"].map((t) => (
+                  <button
+                    key={t}
+                    onClick={() => setTf(t)}
+                    className={`px-2 py-1 text-xs rounded ${tf === t ? "bg-accent text-white" : "bg-bg hover:bg-bg-soft text-text-muted"}`}
+                  >{t}</button>
+                ))}
               </div>
-            )}
-          </div>
-
-          {/* Trade list */}
-          <div className="rounded-lg border border-border bg-bg-card p-4">
-            <h3 className="mb-3 text-sm font-semibold">All Backtest Trades ({result.trades.length})</h3>
-            <div className="overflow-x-auto max-h-96 overflow-y-auto">
-              <table className="w-full text-xs">
-                <thead className="text-text-muted border-b border-border sticky top-0 bg-bg-card">
-                  <tr className="text-left">
-                    <th className="py-1 pr-2">#</th>
-                    <th className="pr-2">Side</th>
-                    <th className="pr-2">Entry</th>
-                    <th className="pr-2">Exit</th>
-                    <th className="pr-2 text-right">P&L</th>
-                    <th className="pr-2">Status</th>
-                    <th className="pr-2">Cause</th>
-                    <th>Signal</th>
-                  </tr>
-                </thead>
-                <tbody className="font-mono">
-                  {result.trades.slice(0, 100).map((t: any, i: number) => (
-                    <tr key={t.id} className="border-b border-border/30">
-                      <td className="py-1 pr-2 text-text-muted">{i + 1}</td>
-                      <td className={`pr-2 ${t.side === "long" ? "text-pos" : "text-neg"}`}>{t.side.toUpperCase()}</td>
-                      <td className="pr-2">{t.entryPrice.toFixed(2)}</td>
-                      <td className="pr-2">{t.exitPrice?.toFixed(2) ?? "—"}</td>
-                      <td className={`pr-2 text-right ${t.pnl > 0 ? "text-pos" : t.pnl < 0 ? "text-neg" : ""}`}>${(t.pnl ?? 0).toFixed(2)}</td>
-                      <td className="pr-2">{t.status}</td>
-                      <td className="pr-2 text-text-muted text-[10px]">{t.lossCause ?? "—"}</td>
-                      <td className="text-text-muted text-[10px] truncate max-w-md">{t.entrySignal}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            </div>
+            <div className="text-right">
+              <div className="text-lg font-mono">{fmtUsd(livePrice, 2)}</div>
+              <div className="text-xs text-text-muted flex items-center justify-end gap-1.5">
+                <span className={`h-1.5 w-1.5 rounded-full ${dataSource ? "bg-pos animate-pulse" : "bg-text-dim"}`} />
+                {dataSource ? `${dataSource} live` : "loading..."}
+              </div>
             </div>
           </div>
-        </>
-      )}
-
-      {!result && !running && (
-        <div className="rounded-lg border border-dashed border-border bg-bg-card/50 p-12 text-center">
-          <div className="text-text-muted text-sm">
-            Pick a symbol, strategy, time frame, and lookback window above, then click <b className="text-text">Run Backtest</b>.
-          </div>
-          <div className="text-text-dim text-xs mt-2">
-            The backtest walks historical candles bar-by-bar, generates signals using the selected strategy,
-            opens paper trades with SL/TP, and reports win rate, profit factor, max drawdown, and a per-cause loss breakdown.
+          <CandlestickChart candles={candles} levels={levels} />
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-text-muted">
+            <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-white" /> accumulation</span>
+            <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-blue-500" /> distribution</span>
+            <span className="flex items-center gap-1"><span className="h-0.5 w-3" style={{ background: "#ef4444" }} /> daily</span>
+            <span className="flex items-center gap-1"><span className="h-0.5 w-3" style={{ background: "#eab308" }} /> 4h</span>
+            <span className="flex items-center gap-1"><span className="h-0.5 w-3" style={{ background: "#3b82f6" }} /> 1h</span>
+            <span className="flex items-center gap-1"><span className="h-0.5 w-3" style={{ background: "#22c55e" }} /> 15m</span>
+            <span className="flex items-center gap-1"><span className="h-0.5 w-3" style={{ background: "#f97316" }} /> 5m</span>
+            <span className="flex items-center gap-1"><span className="h-0.5 w-3 border-t-2 border-dashed border-pos" /> origin</span>
           </div>
         </div>
-      )}
+
+        {/* Right sidebar: bot state + open positions */}
+        <div className="space-y-4">
+          <div className="dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+            <h3 className="mb-3 text-sm font-semibold">Bot Status</h3>
+            <div className="space-y-2 text-sm">
+              <Row label="Status" value={bot?.running ? "Running" : "Stopped"} />
+              <Row label="Symbols" value={(bot?.symbols ?? []).join(", ")} />
+              <Row label="Open positions" value={`${bot?.openPositions ?? 0}`} />
+              <Row label="Trades today" value={`${bot?.tradesToday ?? 0}`} />
+              <Row label="Today P&L" value={fmtUsd(todayPnl)} tone={todayPnl >= 0 ? "pos" : "neg"} />
+              <Row label="Last tick" value={bot?.lastTick ? fmtTimeShort(bot.lastTick) : "—"} />
+            </div>
+          </div>
+
+          {tickInfo?.ticks?.length > 0 && (
+            <div className="dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+              <h3 className="mb-3 text-sm font-semibold">Live Ticks</h3>
+              <div className="space-y-1 text-xs font-mono">
+                {tickInfo.ticks.map((t: any) => (
+                  <div key={t.symbol} className="flex justify-between">
+                    <span className="text-text-muted">{t.symbol}</span>
+                    <span>{fmtUsd(t.price, 2)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tickInfo?.openedRecently?.length > 0 && (
+            <div className="rounded-lg border border-pos/30 bg-pos/5 p-4">
+              <h3 className="mb-2 text-sm font-semibold text-pos">New Trades</h3>
+              {tickInfo.openedRecently.map((t: any) => (
+                <div key={t.id} className="text-xs">
+                  <span className={t.side === "long" ? "text-pos" : "text-neg"}>{t.side.toUpperCase()}</span>{" "}
+                  {t.symbol} @ {t.entryPrice.toFixed(2)}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Equity curve + recent trades */}
+      <div className="dashboard-lower-grid grid gap-4 lg:grid-cols-3">
+        <div className="lg:col-span-1 dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+          <h3 className="mb-3 text-sm font-semibold">Equity Curve</h3>
+          <EquityCurve trades={trades.slice().reverse()} startingEquity={10000} />
+        </div>
+        <div className="lg:col-span-2 dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="text-sm font-semibold">Recent Trades</h3>
+            <div className="flex items-center gap-3">
+              <a href="/api/trades/export" className="text-xs text-accent hover:underline">Export CSV ↓</a>
+              <a href="/journal" className="text-xs text-accent hover:underline">View all →</a>
+            </div>
+          </div>
+          <TradeTable trades={trades} compact />
+        </div>
+      </div>
     </div>
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <label className="text-xs text-text-muted block mb-1">{label}</label>
-      {children}
-    </div>
-  );
-}
-
-function Stat({ label, value, tone }: { label: string; value: string; tone?: "pos" | "neg" }) {
+function Row({ label, value, tone }: { label: string; value: string; tone?: "pos" | "neg" }) {
   const c = tone === "pos" ? "text-pos" : tone === "neg" ? "text-neg" : "text-text";
   return (
-    <div className="rounded-lg border border-border bg-bg-card p-3">
-      <div className="text-xs text-text-muted">{label}</div>
-      <div className={`mt-1 text-lg font-mono font-semibold ${c}`}>{value}</div>
+    <div className="flex justify-between">
+      <span className="text-text-muted">{label}</span>
+      <span className={c}>{value}</span>
     </div>
   );
 }
 
-function EquityCurveFromResult({ points }: { points: { t: number; equity: number }[] }) {
-  return (
-    <canvas
-      ref={(node) => {
-        if (!node) return;
-        const dpr = window.devicePixelRatio || 1;
-        const parent = node.parentElement;
-        if (!parent) return;
-        const ro = new ResizeObserver(() => {
-          const w = parent.clientWidth;
-          const h = 180;
-          node.width = w * dpr;
-          node.height = h * dpr;
-          node.style.width = w + "px";
-          node.style.height = h + "px";
-          const ctx = node.getContext("2d");
-          if (!ctx) return;
-          ctx.scale(dpr, dpr);
-          ctx.clearRect(0, 0, w, h);
-          if (points.length < 2) return;
-          const padL = 8, padR = 50, padT = 8, padB = 16;
-          const cw = w - padL - padR, ch = h - padT - padB;
-          const eqs = points.map((p) => p.equity);
-          const minEq = Math.min(...eqs), maxEq = Math.max(...eqs);
-          const range = maxEq - minEq || 1, pad = range * 0.1;
-          const lo = minEq - pad, hi = maxEq + pad;
-          const x = (i: number) => padL + (i / (points.length - 1)) * cw;
-          const y = (v: number) => padT + ((hi - v) / (hi - lo)) * ch;
-          ctx.strokeStyle = points[points.length - 1].equity >= points[0].equity ? "#10b981" : "#ef4444";
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          for (let i = 0; i < points.length; i++) {
-            if (i === 0) ctx.moveTo(x(i), y(points[i].equity));
-            else ctx.lineTo(x(i), y(points[i].equity));
-          }
-          ctx.stroke();
-          ctx.lineTo(x(points.length - 1), y(lo));
-          ctx.lineTo(x(0), y(lo));
-          ctx.closePath();
-          ctx.fillStyle = points[points.length - 1].equity >= points[0].equity ? "rgba(16,185,129,0.15)" : "rgba(239,68,68,0.15)";
-          ctx.fill();
-          ctx.fillStyle = "#475569";
-          ctx.font = "9px ui-monospace, monospace";
-          ctx.textAlign = "left";
-          ctx.fillText(`$${maxEq.toFixed(0)}`, padL + cw + 4, padT + 4);
-          ctx.fillText(`$${minEq.toFixed(0)}`, padL + cw + 4, padT + ch);
-        });
-        ro.observe(parent);
-      }}
-      style={{ width: "100%", height: 180 }}
-    />
-  );
+function formatDuration(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m`;
 }
