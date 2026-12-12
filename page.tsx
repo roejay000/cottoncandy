@@ -32,12 +32,6 @@ function loadBackupFromLocal(): { state: any; ts: number } | null {
   }
 }
 
-// Check if server state is "fresh" (no trades) — meaning it likely got wiped
-function isServerStateFresh(stats: any, bot: any): boolean {
-  if (!stats) return true;
-  return (stats.totalTrades ?? 0) === 0 && (stats.equity ?? 10000) === (stats.startingEquity ?? 10000);
-}
-
 export default function DashboardPage() {
   const [symbol, setSymbol] = useState("BTC");
   const [tf, setTf] = useState("15m");
@@ -49,9 +43,10 @@ export default function DashboardPage() {
   const [symbols, setSymbols] = useState<any[]>([]);
   const [tickInfo, setTickInfo] = useState<any>(null);
   const [dataSource, setDataSource] = useState<string>("");
-  const [restorePrompt, setRestorePrompt] = useState<{ trades: number; equity: number; ts: number } | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [backupNote, setBackupNote] = useState<string>("");
+  const [tradeLoadError, setTradeLoadError] = useState<string>("");
+  const [cloudConfigured, setCloudConfigured] = useState<boolean | null>(null);
 
   const loadMarket = useCallback(async () => {
     const r = await fetch(`/api/market?symbol=${symbol}&tf=${tf}&count=200`);
@@ -97,9 +92,17 @@ export default function DashboardPage() {
   }, []);
 
   const loadTrades = useCallback(async () => {
-    const r = await fetch("/api/trades");
-    const d = await r.json();
-    setTrades((d.trades ?? []).slice(0, 8));
+    try {
+      const r = await fetch("/api/trades", { cache: "no-store" });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail ?? d.error ?? `HTTP ${r.status}`);
+      setTrades(d.trades ?? []);
+      if (d.persistence) setCloudConfigured(Boolean(d.persistence.configured));
+      if (d.persistence?.error) setTradeLoadError(d.persistence.error);
+      else setTradeLoadError("");
+    } catch (error) {
+      setTradeLoadError(error instanceof Error ? error.message : String(error));
+    }
   }, []);
 
   const tickBot = useCallback(async () => {
@@ -113,25 +116,11 @@ export default function DashboardPage() {
     loadStats();
     loadBot();
     loadTrades();
+    fetch("/api/supabase/status", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => setCloudConfigured(Boolean(d.configured)))
+      .catch(() => setCloudConfigured(false));
   }, [loadMarket, loadStats, loadBot, loadTrades]);
-
-  // Check for restore opportunity: if server state is fresh but localStorage has trades, prompt
-  useEffect(() => {
-    if (!stats || !bot) return;
-    if (isServerStateFresh(stats, bot)) {
-      const local = loadBackupFromLocal();
-      if (local && local.state?.trades?.length > 0) {
-        setRestorePrompt({
-          trades: local.state.trades.length,
-          equity: local.state.equity,
-          ts: local.ts,
-        });
-      }
-    } else {
-      // Server has data, clear any restore prompt
-      setRestorePrompt(null);
-    }
-  }, [stats, bot]);
 
   // Clear backup note after a few seconds
   useEffect(() => {
@@ -153,7 +142,6 @@ export default function DashboardPage() {
       if (r.ok) {
         const d = await r.json();
         setBackupNote(`Restored ${d.restored.trades} trades, equity $${d.restored.equity.toFixed(2)}`);
-        setRestorePrompt(null);
         // Reload everything
         await loadStats();
         await loadBot();
@@ -193,7 +181,6 @@ export default function DashboardPage() {
       if (r.ok) {
         const d = await r.json();
         setBackupNote(`Restored ${d.restored.trades} trades from file`);
-        setRestorePrompt(null);
         await loadStats();
         await loadBot();
         await loadTrades();
@@ -240,37 +227,7 @@ export default function DashboardPage() {
   const sessionStart = stats?.sessionStart ? new Date(stats.sessionStart).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "—";
 
   return (
-    <div className="dashboard-shell space-y-6">
-      {/* Restore prompt — shows when server state is fresh but localStorage has backup */}
-      {restorePrompt && (
-        <div className="rounded-lg border border-warn/40 bg-warn/10 p-4 flex items-start justify-between gap-4">
-          <div className="flex-1">
-            <div className="text-sm font-semibold text-warn">Server state was reset — backup available</div>
-            <div className="text-xs text-text-muted mt-1">
-              Your browser has a backup with <b className="text-text">{restorePrompt.trades} trades</b> and equity{" "}
-              <b className="text-text">${restorePrompt.equity.toFixed(2)}</b> from{" "}
-              <b className="text-text">{new Date(restorePrompt.ts).toLocaleString()}</b>.
-              Restore it to keep your trade history continuous.
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <button
-              onClick={doRestore}
-              disabled={restoring}
-              className="bg-warn hover:bg-warn/90 disabled:opacity-50 text-bg rounded px-3 py-1.5 text-xs font-medium"
-            >
-              {restoring ? "Restoring..." : "Restore now"}
-            </button>
-            <button
-              onClick={() => setRestorePrompt(null)}
-              className="bg-bg-soft hover:bg-bg text-text-muted rounded px-3 py-1.5 text-xs"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
+    <div className="space-y-6">
       {/* Backup note toast */}
       {backupNote && (
         <div className="fixed top-16 right-4 z-50 rounded-md border border-border bg-bg-card px-3 py-2 text-xs shadow-lg">
@@ -278,10 +235,10 @@ export default function DashboardPage() {
         </div>
       )}
 
-      <div className="dashboard-toolbar flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl md:text-3xl font-semibold tracking-tight">Market Dashboard</h1>
-          <p className="text-sm text-text-muted">Price action terminal <span className="text-text-dim">/</span> Live market data via Yahoo Finance + Binance</p>
+          <h1 className="text-2xl font-semibold">Dashboard</h1>
+          <p className="text-sm text-text-muted">Live paper trading on real market data — Yahoo Finance + Binance public API</p>
         </div>
         <div className="flex items-center gap-3">
           {/* Backup controls */}
@@ -318,16 +275,44 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Stat cards */}
-      <div className="dashboard-stats grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatCard label="Starting Equity" value={fmtUsd(startingEquity)} sub={`Session: ${sessionDuration}`} />
-        <StatCard label="Current Equity" value={fmtUsd(equity)} sub={`${fmtPct(stats?.returnPct ?? 0)} return`} tone={equity >= startingEquity ? "pos" : "neg"} />
-        <StatCard label="Net P&L" value={fmtUsd(netPnl)} sub={`${stats?.totalTrades ?? 0} closed trades`} tone={netPnl >= 0 ? "pos" : "neg"} />
-        <StatCard label="Win Rate" value={`${(stats?.winRate ?? 0).toFixed(1)}%`} sub={`${stats?.wins ?? 0}W / ${stats?.losses ?? 0}L · PF ${(stats?.profitFactor ?? 0).toFixed(2)}`} />
+      {/* Screenshot-inspired market snapshot */}
+      <div className="rounded-xl border border-border bg-bg-card p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="text-[10px] uppercase tracking-[0.18em] text-text-dim">Market snapshot</div>
+            <div className="mt-1 text-lg font-semibold">{symbol} / USDT</div>
+            <div className="mt-1 text-3xl font-bold tabular-nums">{fmtUsd(livePrice, 2)} <span className="text-base font-medium text-text-muted">USDT</span></div>
+            <div className="mt-1 text-xs text-text-muted">{tf} · {dataSource || "Market data loading"} · live candles</div>
+          </div>
+          <button onClick={() => { loadMarket(); loadStats(); loadTrades(); }} className="rounded-lg border border-border bg-bg-soft px-4 py-3 text-sm font-semibold hover:bg-bg">↻ Scan</button>
+        </div>
+      </div>
+
+      {/* Performance statistics: actual paper positions only */}
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        <StatCard label="Demo Equity" value={fmtUsd(equity)} sub={`${fmtPct(stats?.returnPct ?? 0)} return`} tone={equity >= startingEquity ? "pos" : "neg"} />
+        <StatCard label="Available" value={fmtUsd(stats?.availableEquity ?? equity)} sub="After reserved margin" />
+        <StatCard label="Win Rate" value={(stats?.totalTrades ?? 0) > 0 ? `${(stats?.winRate ?? 0).toFixed(1)}%` : "N/A"} sub={`${stats?.wins ?? 0} wins / ${stats?.totalTrades ?? 0} closed`} />
+        <StatCard label="Net Realized P/L" value={fmtUsd(netPnl)} sub="Closed positions only" tone={netPnl >= 0 ? "pos" : "neg"} />
+        <StatCard label="Open" value={`${stats?.openCount ?? trades.filter((t) => t.status === "open").length}`} sub="Positions being monitored" />
+        <StatCard label="Wins" value={`${stats?.wins ?? 0}`} tone="pos" />
+        <StatCard label="Losses" value={`${stats?.losses ?? 0}`} tone="neg" />
+        <StatCard label="Break Even" value={`${stats?.breakeven ?? 0}`} />
+      </div>
+
+      <div className="rounded-lg border border-border bg-bg-card p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold">Cloud trade history</h3>
+            <p className="mt-1 text-xs text-text-muted">New paper positions are saved by trade ID and updated when they close.</p>
+          </div>
+          <span className={`rounded-full border px-3 py-1 text-xs ${cloudConfigured ? "border-pos/40 text-pos" : "border-warn/40 text-warn"}`}>{cloudConfigured === null ? "Checking…" : cloudConfigured ? "Supabase configured" : "Local only — configure cloud storage"}</span>
+        </div>
+        {tradeLoadError && <p className="mt-3 rounded-md border border-neg/40 bg-neg/10 p-3 text-xs text-neg">Trade history read failed: {tradeLoadError}</p>}
       </div>
 
       {/* Daily P&L chart */}
-      <div className="dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+      <div className="rounded-lg border border-border bg-bg-card p-4">
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-semibold">Daily P&amp;L — last 14 days</h3>
           <div className="text-xs text-text-muted">
@@ -343,8 +328,8 @@ export default function DashboardPage() {
       </div>
 
       {/* Chart + sidebar */}
-      <div className="dashboard-main-grid grid gap-4 lg:grid-cols-3">
-        <div className="lg:col-span-2 dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="lg:col-span-2 rounded-lg border border-border bg-bg-card p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <select
@@ -389,7 +374,7 @@ export default function DashboardPage() {
 
         {/* Right sidebar: bot state + open positions */}
         <div className="space-y-4">
-          <div className="dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+          <div className="rounded-lg border border-border bg-bg-card p-4">
             <h3 className="mb-3 text-sm font-semibold">Bot Status</h3>
             <div className="space-y-2 text-sm">
               <Row label="Status" value={bot?.running ? "Running" : "Stopped"} />
@@ -402,7 +387,7 @@ export default function DashboardPage() {
           </div>
 
           {tickInfo?.ticks?.length > 0 && (
-            <div className="dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+            <div className="rounded-lg border border-border bg-bg-card p-4">
               <h3 className="mb-3 text-sm font-semibold">Live Ticks</h3>
               <div className="space-y-1 text-xs font-mono">
                 {tickInfo.ticks.map((t: any) => (
@@ -429,13 +414,31 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Equity curve + recent trades */}
-      <div className="dashboard-lower-grid grid gap-4 lg:grid-cols-3">
-        <div className="lg:col-span-1 dashboard-panel rounded-xl border border-border bg-bg-card p-4">
-          <h3 className="mb-3 text-sm font-semibold">Equity Curve</h3>
-          <EquityCurve trades={trades.slice().reverse()} startingEquity={10000} />
+      {/* Open paper positions */}
+      <div className="rounded-lg border border-border bg-bg-card p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="text-sm font-semibold">Open Paper Positions</h3>
+          <span className="text-xs text-text-muted">{trades.filter((t) => t.status === "open").length} currently open</span>
         </div>
-        <div className="lg:col-span-2 dashboard-panel rounded-xl border border-border bg-bg-card p-4">
+        {trades.filter((t) => t.status === "open").length === 0 ? (
+          <div className="rounded-md border border-dashed border-border p-5 text-center text-sm text-text-muted">No open positions. New qualifying paper entries will appear here automatically.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[680px] text-left text-xs">
+              <thead className="text-text-muted"><tr><th className="py-2">Market</th><th>Side</th><th>Timeframe</th><th>Entry</th><th>Stop</th><th>Target</th><th>Opened</th></tr></thead>
+              <tbody>{trades.filter((t) => t.status === "open").map((t) => <tr key={t.id} className="border-t border-border"><td className="py-2 font-semibold">{t.symbol}</td><td className={t.side === "long" ? "text-pos" : "text-neg"}>{t.side.toUpperCase()}</td><td>{t.tf}</td><td>{fmtUsd(t.entryPrice, 4)}</td><td>{fmtUsd(t.sl, 4)}</td><td>{fmtUsd(t.tp, 4)}</td><td>{fmtTimeShort(t.entryTime)}</td></tr>)}</tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Equity curve + recent trades */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="lg:col-span-1 rounded-lg border border-border bg-bg-card p-4">
+          <h3 className="mb-3 text-sm font-semibold">Equity Curve</h3>
+          <EquityCurve trades={trades.filter((t) => t.status !== "open").slice().reverse()} startingEquity={startingEquity} />
+        </div>
+        <div className="lg:col-span-2 rounded-lg border border-border bg-bg-card p-4">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold">Recent Trades</h3>
             <div className="flex items-center gap-3">
@@ -443,7 +446,7 @@ export default function DashboardPage() {
               <a href="/journal" className="text-xs text-accent hover:underline">View all →</a>
             </div>
           </div>
-          <TradeTable trades={trades} compact />
+          <TradeTable trades={trades.filter((t) => t.status !== "open").slice(0, 8)} compact />
         </div>
       </div>
     </div>

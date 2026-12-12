@@ -1,24 +1,25 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
 // Supabase client — initialized lazily from env vars.
-// If SUPABASE_URL and SUPABASE_ANON_KEY are not set, the app falls back to
-// local JSON file persistence (lib/store.ts).
+// Requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the server.
+// Without both, the app falls back to local JSON persistence (not durable on ephemeral hosts).
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
-const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || "";
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+// Server-only key. Never expose this through NEXT_PUBLIC_* variables.
 
 let client: SupabaseClient | null = null;
 let initAttempted = false;
 
 export function isSupabaseConfigured(): boolean {
-  return SUPABASE_URL.length > 0 && SUPABASE_ANON_KEY.length > 0;
+  return SUPABASE_URL.length > 0 && SUPABASE_SERVICE_ROLE_KEY.length > 0;
 }
 
 export function getSupabase(): SupabaseClient | null {
   if (!isSupabaseConfigured()) return null;
   if (!client && !initAttempted) {
     try {
-      client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      client = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
       console.log("[supabase] client initialized for", SUPABASE_URL);

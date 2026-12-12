@@ -1,0 +1,15 @@
+Replace these exact project paths:
+
+lib/supabase.ts
+lib/store.ts
+lib/bot.ts
+app/page.tsx
+app/api/trades/route.ts
+app/api/trades/export/route.ts
+app/api/stats/route.ts
+app/api/reset/route.ts
+
+Then run the SQL migration:
+supabase/migrations/202612120001_trade_history.sql
+
+Do not overwrite your existing lib/types.ts, lib/broker.ts, strategies, market, or other routes.

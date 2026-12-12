@@ -44,6 +44,8 @@ const DEFAULT_RISK: RiskSettings = {
 };
 
 let state: AppState;
+let cloudWriteQueue: Promise<void> = Promise.resolve();
+let lastCloudPersistenceError: string | null = null;
 
 function loadState(): AppState {
   try {
@@ -112,9 +114,18 @@ function persistState() {
   } catch (e) {
     console.error("Failed to persist state:", e);
   }
-  // Also push trades to Supabase if configured (async, fire-and-forget)
+  // Queue cloud writes in order. API/bot callers can await flushTradePersistence()
+  // so a position is not reported as saved before Supabase confirms the write.
   if (isSupabaseConfigured()) {
-    syncTradesToSupabase().catch((e) => console.error("[supabase] sync failed:", e));
+    cloudWriteQueue = cloudWriteQueue
+      .then(async () => {
+        await syncTradesToSupabase();
+        lastCloudPersistenceError = null;
+      })
+      .catch((e) => {
+        lastCloudPersistenceError = e instanceof Error ? e.message : String(e);
+        console.error("[supabase] durable trade write failed:", lastCloudPersistenceError);
+      });
   }
 }
 
@@ -133,10 +144,7 @@ async function syncTradesToSupabase() {
   for (let i = 0; i < rows.length; i += 100) {
     const batch = rows.slice(i, i + 100);
     const { error } = await sb.from("trades").upsert(batch, { onConflict: "id" });
-    if (error) {
-      console.error("[supabase] upsert error:", error.message);
-      return;
-    }
+    if (error) throw new Error(`trades upsert failed: ${error.message}`);
   }
 }
 
@@ -146,16 +154,12 @@ async function loadTradesFromSupabase(): Promise<Trade[]> {
   if (!sb) return [];
   try {
     const { data, error } = await sb.from("trades").select("*").order("entry_time", { ascending: true });
-    if (error) {
-      console.error("[supabase] load error:", error.message);
-      return [];
-    }
+    if (error) throw new Error(`trades load failed: ${error.message}`);
     if (!data || data.length === 0) return [];
     console.log(`[supabase] loaded ${data.length} trades from cloud`);
     return data.map(fromRow);
   } catch (e: any) {
-    console.error("[supabase] load exception:", e.message);
-    return [];
+    throw new Error(`trades load exception: ${e?.message ?? String(e)}`);
   }
 }
 
@@ -165,10 +169,10 @@ async function clearTradesFromSupabase(): Promise<void> {
   if (!sb) return;
   try {
     const { error } = await sb.from("trades").delete().neq("id", "___impossible___");
-    if (error) console.error("[supabase] clear error:", error.message);
-    else console.log("[supabase] cleared all trades");
+    if (error) throw new Error(`trade history reset failed: ${error.message}`);
+    console.log("[supabase] cleared all trades");
   } catch (e: any) {
-    console.error("[supabase] clear exception:", e.message);
+    throw new Error(`trade history reset failed: ${e?.message ?? String(e)}`);
   }
 }
 
@@ -191,28 +195,26 @@ export async function syncFromSupabase(): Promise<{ loaded: number; merged: bool
   const s = getState();
   if (!isSupabaseConfigured()) return { loaded: 0, merged: false };
   const cloudTrades = await loadTradesFromSupabase();
-  if (cloudTrades.length === 0) return { loaded: 0, merged: false };
-
-  // Merge by trade ID instead of replacing local state with the cloud copy.
-  // This preserves trades created locally when a cloud write has not completed yet.
   const localTrades = [
     ...s.broker.closedTrades,
     ...(s.broker.openTradesMap ? [...s.broker.openTradesMap.values()] : []),
   ];
+  // Merge by stable trade ID. Local in-flight changes win over an older cloud copy.
   const mergedById = new Map<string, Trade>();
-  for (const trade of localTrades) mergedById.set(trade.id, trade);
-  // Cloud rows override matching local rows so cloud-side status/exit updates are retained.
   for (const trade of cloudTrades) mergedById.set(trade.id, trade);
+  for (const trade of localTrades) {
+    const cloudTrade = mergedById.get(trade.id);
+    if (!cloudTrade || trade.status !== "open" || cloudTrade.status === "open") {
+      mergedById.set(trade.id, trade);
+    }
+  }
   const mergedTrades = [...mergedById.values()];
+  if (mergedTrades.length === 0) return { loaded: 0, merged: false };
 
-  const closed = mergedTrades.filter((t) => t.status !== "open");
-  const open = mergedTrades.filter((t) => t.status === "open");
-
-  // Rebuild broker state from the merged trade history.
-  s.broker.closedTrades = closed;
+  s.broker.closedTrades = mergedTrades.filter((t) => t.status !== "open");
   s.broker.openTradesMap = new Map();
   s.broker.positions = new Map();
-  for (const t of open) {
+  for (const t of mergedTrades.filter((t) => t.status === "open")) {
     s.broker.openTradesMap.set(t.id, t);
     s.broker.positions.set(t.id, {
       tradeId: t.id, symbol: t.symbol, side: t.side,
@@ -221,19 +223,32 @@ export async function syncFromSupabase(): Promise<{ loaded: number; merged: bool
     });
   }
   s.trades = mergedTrades;
-  // Recompute equity from closed trades (open trades haven't realized P&L yet)
-  // If we have a persisted equity in local JSON, prefer that; else recompute from cloud
-  const localEquity = s.broker.equity;
-  if (localEquity === s.broker.startingEquity && closed.length > 0) {
-    // Recompute: starting equity + sum of closed P&L
-    const realizedPnl = closed.reduce((sum, t) => sum + (t.pnl ?? 0), 0);
+  if (s.broker.equity === s.broker.startingEquity && s.broker.closedTrades.length > 0) {
+    const realizedPnl = s.broker.closedTrades.reduce((sum, t) => sum + (t.pnl ?? 0), 0);
     s.broker.equity = s.broker.startingEquity + realizedPnl;
-    console.log(`[supabase] recomputed equity from cloud trades: $${s.broker.equity.toFixed(2)}`);
   }
-  // Persist locally so the next local-only load is consistent
   saveState();
-  console.log(`[supabase] sync complete: ${closed.length} closed, ${open.length} open`);
+  const persistence = await flushTradePersistence();
+  if (!persistence.ok) throw new Error(persistence.error ?? "Cloud trade persistence failed");
   return { loaded: cloudTrades.length, merged: true };
+}
+
+export async function flushTradePersistence(): Promise<{ configured: boolean; ok: boolean; error?: string }> {
+  if (!isSupabaseConfigured()) return { configured: false, ok: true };
+  await cloudWriteQueue;
+  if (lastCloudPersistenceError) {
+    const error = lastCloudPersistenceError;
+    return { configured: true, ok: false, error };
+  }
+  return { configured: true, ok: true };
+}
+
+export function getTradePersistenceStatus() {
+  return {
+    configured: isSupabaseConfigured(),
+    ok: !lastCloudPersistenceError,
+    error: lastCloudPersistenceError,
+  };
 }
 
 export function saveState() {
@@ -289,6 +304,9 @@ export function computeStats(): Stats & {
   sessionDurationMs?: number;
   dailyPnl?: { date: string; pnl: number; trades: number }[];
   totalFeesPaid?: number;
+  openCount?: number;
+  breakeven?: number;
+  availableEquity?: number;
 } {
   const s = getState();
   const trades = getAllTrades();
@@ -387,6 +405,9 @@ export function computeStats(): Stats & {
     sessionDurationMs,
     dailyPnl,
     totalFeesPaid,
+    openCount: trades.filter((t) => t.status === "open").length,
+    breakeven: closed.filter((t) => t.status === "breakeven").length,
+    availableEquity: Math.max(0, s.broker.equity - [...s.broker.positions.values()].reduce((sum, p) => sum + (p.qty * p.entryPrice) / Math.max(1, s.risk.leverage), 0)),
   };
 }
 
@@ -401,7 +422,7 @@ export function runLearning(): { insights: ReturnType<typeof applyLearning>["ins
   return { insights, strategies };
 }
 
-export function resetAll() {
+export async function resetAll() {
   const s = getState();
   s.broker = new PaperBroker(s.risk.startingEquity);
   s.broker.openTradesMap = new Map();
@@ -409,11 +430,9 @@ export function resetAll() {
   s.bot = { running: false, symbols: ["BTC"], activeStrategies: ["trader_method"], tradesToday: 0, todayPnl: 0, todayStartEquity: s.risk.startingEquity };
   s.insights = [];
   s.lastLearningRun = 0;
+  // Persist the clean local state, then wait for the cloud delete before reporting reset success.
   saveState();
-  // Also clear Supabase if configured (fire-and-forget)
-  if (isSupabaseConfigured()) {
-    clearTradesFromSupabase().catch(() => {});
-  }
+  if (isSupabaseConfigured()) await clearTradesFromSupabase();
 }
 
 export function isCloudPersistenceConfigured(): boolean {

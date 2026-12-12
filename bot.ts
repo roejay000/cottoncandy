@@ -1,4 +1,4 @@
-import { getState, saveState, setBotRunning } from "./store";
+import { getState, saveState, setBotRunning, flushTradePersistence } from "./store";
 import { getSeriesAsync, refreshSymbol, getLatestPrice, getSymbolDef, SYMBOLS } from "./market";
 import { buildLevelBook, generateSignal, LevelBook } from "./strategies";
 import { Trade, TimeFrame, Candle } from "./types";
@@ -139,5 +139,7 @@ export async function botTick(): Promise<{
   s.bot.todayPnl = s.broker.equity - s.broker.todayStartEquity;
 
   saveState();
+  const persistence = await flushTradePersistence();
+  if (!persistence.ok) console.error("[bot] trade history cloud persistence failed:", persistence.error);
   return { closed, opened, ticks };
 }
