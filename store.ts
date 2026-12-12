@@ -193,11 +193,22 @@ export async function syncFromSupabase(): Promise<{ loaded: number; merged: bool
   const cloudTrades = await loadTradesFromSupabase();
   if (cloudTrades.length === 0) return { loaded: 0, merged: false };
 
-  // Merge: replace broker's trade list with the cloud version (it's the source of truth)
-  const closed = cloudTrades.filter((t) => t.status !== "open");
-  const open = cloudTrades.filter((t) => t.status === "open");
+  // Merge by trade ID instead of replacing local state with the cloud copy.
+  // This preserves trades created locally when a cloud write has not completed yet.
+  const localTrades = [
+    ...s.broker.closedTrades,
+    ...(s.broker.openTradesMap ? [...s.broker.openTradesMap.values()] : []),
+  ];
+  const mergedById = new Map<string, Trade>();
+  for (const trade of localTrades) mergedById.set(trade.id, trade);
+  // Cloud rows override matching local rows so cloud-side status/exit updates are retained.
+  for (const trade of cloudTrades) mergedById.set(trade.id, trade);
+  const mergedTrades = [...mergedById.values()];
 
-  // Rebuild broker state from cloud trades
+  const closed = mergedTrades.filter((t) => t.status !== "open");
+  const open = mergedTrades.filter((t) => t.status === "open");
+
+  // Rebuild broker state from the merged trade history.
   s.broker.closedTrades = closed;
   s.broker.openTradesMap = new Map();
   s.broker.positions = new Map();
@@ -209,7 +220,7 @@ export async function syncFromSupabase(): Promise<{ loaded: number; merged: bool
       openedAt: t.entryTime,
     });
   }
-  s.trades = cloudTrades;
+  s.trades = mergedTrades;
   // Recompute equity from closed trades (open trades haven't realized P&L yet)
   // If we have a persisted equity in local JSON, prefer that; else recompute from cloud
   const localEquity = s.broker.equity;
