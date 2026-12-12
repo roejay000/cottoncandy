@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#09111e"><link rel="manifest" href="manifest.webmanifest"><link rel="stylesheet" href="styles.css"><title>Structure Scanner V7.0 · Cloud-ready · $25,000 demo wallet</title></head>
+<body><header><div><b>◈ STRUCTURE SCANNER <span>V6</span></b><small>LIVE CHART · SIGNALS · BACKTEST LAB</small></div><span id="connection" class="pill">Starting…</span></header>
+<main>
+<section class="hero"><div><small>MARKET SNAPSHOT</small><h1 id="marketName">BTC / USDT</h1><strong id="livePrice">—</strong><span id="priceChange">Loading candles…</span></div><button id="refresh">↻ Scan</button></section>
+<section class="wallet stats">
+<div class="stat"><small>DEMO EQUITY</small><b id="equity">$10,000.00</b></div><div class="stat"><small>AVAILABLE</small><b id="available">$10,000.00</b></div><div class="stat"><small>WIN RATE</small><b id="winRate">0%</b></div><div class="stat"><small>NET REALIZED P/L</small><b id="netPnl">$0.00</b></div>
+<div class="stat"><small>OPEN</small><b id="openCount">0</b></div><div class="stat"><small>WINS</small><b class="green" id="wins">0</b></div><div class="stat"><small>LOSSES</small><b class="red" id="losses">0</b></div><div class="stat"><small>BREAK EVEN</small><b id="be">0</b></div>
+</section>
+
+<section class="panel" id="cloudAccount"><div class="sectionhead"><div><h2>V7 Cloud account</h2><small>Sign in to sync your demo wallet and trade history across devices</small></div><span class="pill amber" id="cloudStatus">Not connected</span></div><div class="formgrid"><label>Email<input id="cloudEmail" type="email" autocomplete="email" placeholder="you@example.com"></label><label>Password<input id="cloudPassword" type="password" autocomplete="current-password" placeholder="Use a strong password"></label></div><div class="row"><button class="primary" id="cloudSignIn">Sign in</button><button id="cloudSignUp">Create account</button><button id="cloudSignOut">Sign out</button></div><p class="hint" id="cloudMessage">Cloud sync is inactive until you sign in. Your existing browser data remains local until you choose to migrate it.</p></section>
+<section class="panel">
+<div class="sectionhead"><div><h2>Scanner controls</h2><small>Public Binance spot candles · confirmed candle analysis</small></div><span class="pill amber">PAPER ONLY</span></div>
+<div class="formgrid">
+<label>Market universe<select id="universe"><option value="20">20-symbol watchlist</option><option value="10">10-symbol watchlist</option><option value="1">Selected market only</option></select></label>
+<label>Signal timeframe<select id="tf"><option value="1m">1m · Ghost Wire</option><option value="3m">3m · Arc Flash</option><option value="5m">5m · Neural Mint</option><option value="15m" selected>15m · Acid Protocol</option><option value="1h">1h · Core Melt</option><option value="4h">4h · Combustion</option><option value="1d">1D · Kill Switch</option><option value="1w">1W · Phantom Signal</option></select></label>
+<label>Selected symbol<select id="symbol"></select></label>
+<label>Demo trade notional (USDT)<input id="notional" type="number" min="10" step="1" value="100"></label>
+<label>Leverage (margin only)<select id="leverage"><option>1</option><option>2</option><option>3</option><option>5</option><option>10</option></select></label>
+<label>Minimum reward/risk<input id="rr" type="number" min="1" step=".1" value="1.5"></label>
+<label>Max planned risk per trade (%)<input id="riskPct" type="number" min=".1" max="5" step=".1" value="1"></label>
+<label>Maximum concurrent positions<select id="maxOpen"><option>1</option><option>3</option><option selected>5</option><option>10</option></select></label>
+</div>
+<div class="row"><button class="primary" id="scan">Scan watchlist</button><button id="auto">Auto paper: OFF</button><button id="reset">Reset demo wallet</button></div>
+<p class="hint">Auto paper opens at most one position per symbol/timeframe and only on a newly confirmed signal. It does not place exchange orders. Data refreshes while this page is open.</p>
+</section>
+
+
+<section class="panel chart-panel" id="priceChartPanel">
+ <div class="sectionhead"><div><h2>Live candlestick chart</h2><small id="chartSubtitle">Candles with structural levels and signal markers</small></div><span class="pill" id="chartMode">LIVE</span></div>
+ <div class="chart-toolbar"><div class="chart-symbol"><b id="chartSymbol">BTC / USDT</b><small id="chartTf">15m</small></div><div class="chart-legend"><span><i class="dot up"></i>Bullish</span><span><i class="dot down"></i>Bearish</span><span><i class="dot buy"></i>BUY</span><span><i class="dot sell"></i>SELL</span></div></div>
+ <div id="chartWrap" class="chart-wrap"><div class="empty">Loading chart candles…</div></div>
+ <div id="chartSignalInfo" class="chart-signal-info"><span class="signal-pill wait">WAIT</span><span>Waiting for structural analysis</span></div>
+ <div class="chart-footnote">Signals are algorithmic estimates, not guarantees. Markers are plotted only when the scanner or backtest produced a qualifying setup. Chart is a visual aid; verify entries, stop and target independently.</div>
+ <div class="row chart-actions"><button id="showLiveChart" class="primary">Live chart</button><button id="showBacktestChart">Backtest chart</button></div>
+ <div class="replay-controls" id="replayControls"><div class="replay-top"><b>Historical replay</b><span id="replayDate">Run a backtest first</span></div><input id="replayRange" type="range" min="0" max="1" value="1" disabled><div class="row"><button id="replayPrev" disabled>◀ Previous candle</button><button id="replayNext" disabled>Next candle ▶</button><button id="replayReset" disabled>Reset replay</button></div><small class="hint">Replay reveals candles and trade markers only up to the selected historical candle. It does not reveal future candles.</small></div>
+</section>
+<section class="panel" id="backtest">
+<div class="sectionhead"><div><h2>Backtesting Lab · V6</h2><small>Historical candle simulation · selected market only</small></div><span class="pill amber">HISTORICAL TEST</span></div>
+<div class="formgrid">
+<label>Historical period<select id="btDays"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="180">Last 180 days</option><option value="365">Last 365 days (capped)</option></select></label>
+<label>Backtest symbol<select id="btSymbol"></select></label>
+<label>Backtest timeframe<select id="btTf"><option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option><option value="15m" selected>15m</option><option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option><option value="1w">1w</option></select></label>
+<label>Starting capital<input id="btCapital" type="number" min="100" step="100" value="25000"></label>
+<label>Trade notional (USDT)<input id="btNotional" type="number" min="10" step="1" value="100"></label>
+<label>Fee per side (%)<input id="btFee" type="number" min="0" max="1" step=".01" value="0.10"></label>
+<label>Slippage per side (%)<input id="btSlip" type="number" min="0" max="1" step=".01" value="0.02"></label>
+<label>Minimum reward/risk<input id="btRR" type="number" min="1" step=".1" value="1.5"></label>
+</div>
+<div class="row"><button class="primary" id="runBacktest">Run historical backtest</button><button id="exportBacktest" disabled>Export backtest CSV</button></div>
+<p class="hint" id="btStatus">Backtest uses confirmed candles only. Signals are evaluated after candle close and entered at the next candle open. Historical data is fetched from Binance public Spot klines.</p>
+<div id="btResults" class="empty">Configure the test and press Run historical backtest.</div>
+<div id="btValidation"></div><div id="btTrades"></div>
+</section>
+<section class="panel"><div class="sectionhead"><div><h2>Structural signal board</h2><small>Signals require structural confirmation and higher-timeframe alignment</small></div><b id="scanStatus">Not scanned</b></div><div id="signals" class="empty">Tap Scan watchlist to analyze the market.</div></section>
+<section class="panel"><div class="sectionhead"><div><h2>Selected market · structural map</h2><small id="analysisMeta">Waiting for analysis</small></div><span id="bias" class="pill">—</span></div>
+<div class="signal-confidence" id="confidencePanel"></div><div class="structure-grid" id="structure"></div><div id="logic" class="logic empty">Run a scan to populate the 12-step Logic Flow.</div>
+</section>
+<section class="panel"><div class="sectionhead"><div><h2>Open paper positions</h2><small>Stop/target monitored with candle high/low when available</small></div></div><div id="openTrades" class="empty">No open positions.</div></section>
+<section class="panel"><div class="sectionhead"><div><h2>Trade history</h2><button id="export">Export CSV</button></div><select id="filter"><option value="ALL">All results</option><option>WIN</option><option>LOSS</option><option>BREAK EVEN</option></select></div><div id="history" class="empty">No closed positions yet.</div></section>
+<section class="panel"><h2>Methodology & limitations</h2><p class="hint">This is an independent software approximation of publicly documented Chart Raiders concepts: Hold Levels, Break Levels, Origins, trends, range trends, polarity, ladders, timeframe hierarchy, Logic Flow and Comparative Analysis. Swing identification, candle tolerance, entry rules, risk/reward filters and automated execution are engineering interpretations, not official Chart Raiders rules. RATs and subjective nested/offsetting decisions are shown as manual-review concepts where the source does not provide a deterministic universal rule.</p><p class="hint">Spot data is a proxy, not Bybit Futures data. Candle-based paper fills use conservative stop-first handling when stop and target are both touched in the same candle. Fees, funding, spread, slippage and liquidation are not included. Not financial advice; paper results do not establish future profitability.</p></section>
+<footer>Structure Scanner V7.0 · Cloud-ready · $25,000 demo wallet · local browser storage · $10,000 demo wallet · $10 minimum notional</footer>
+</main><nav><a href="#marketName">⌂<small>Market</small></a><a href="#priceChartPanel">▰<small>Chart</small></a><a href="#backtest">▥<small>Backtest</small></a><a href="#signals">⌁<small>Signals</small></a><a href="#openTrades">◷<small>Open</small></a><a href="#history">▤<small>History</small></a></nav><script src="app.js?v=7.0.0"></script></body></html>
